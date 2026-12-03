@@ -90,20 +90,27 @@ def brainstorm():
             if not due and not changed:
                 # same call, still running: keep its start date, baseline and test; refresh the evidence
                 call.update({k: old[k] for k in ("key_id", "key_value", "wrong_if")})
+                old.setdefault("key_period", (by_id.get(old["key_id"]) or {}).get("period"))
                 texts.append(st.call_text(n, call, old["check_by"]))
                 state[topic] = dict(old, confidence=call["confidence"])
                 continue
             now = (by_id.get(old["key_id"]) or {}).get("value")
+            now_period = (by_id.get(old["key_id"]) or {}).get("period")
             rule = next((r for r in rules_of[topic] if r[0] == old["key_id"]), None)
-            result = st.score(old["direction"], rule[1], rule[2], old["key_value"], now) if now is not None and rule else "NOT SCORED"
+            # Score only against a reading published after the call: closing a call on the number it was made
+            # from proves nothing (before 2026-12-02 all 5 "RIGHT" were steady calls checked against the same value).
+            fresh = bool(old.get("key_period") and now_period and now_period > old["key_period"])
+            result = st.score(old["direction"], rule[1], rule[2], old["key_value"], now) if now is not None and rule and fresh else "NOT SCORED"
             card.append({"topic": topic, "direction": old["direction"], "made": old["made"], "closed": TODAY.isoformat(),
-                         "why_closed": "check date reached" if due else f"direction changed to {call['direction']}",
+                         "why_closed": ("check date reached" if due else f"direction changed to {call['direction']}")
+                                       + ("" if fresh or result != "NOT SCORED" else " (no new reading since the call)"),
                          "key_id": old["key_id"], "from": old["key_value"], "to": now, "result": result})
             notes.append(f"{topic} {old['direction']} -> {result}")
         check_by = (TODAY + timedelta(days=CALL_DAYS)).isoformat()
         texts.append(st.call_text(n, call, check_by))
         state[topic] = {"direction": call["direction"], "confidence": call["confidence"], "made": TODAY.isoformat(),
-                        "key_id": call["key_id"], "key_value": call["key_value"], "wrong_if": call["wrong_if"], "check_by": check_by}
+                        "key_id": call["key_id"], "key_value": call["key_value"], "wrong_if": call["wrong_if"], "check_by": check_by,
+                        "key_period": (by_id.get(call["key_id"]) or {}).get("period")}
     reply = "\n".join(texts)
     hist = BASE / "theories/history"
     hist.mkdir(parents=True, exist_ok=True)
@@ -138,7 +145,7 @@ def refine():
         w = sum(c["result"] == "WRONG" for c in scored)
         lines.append(f"- Scorecard so far: {r} right, {w} wrong, {len(scored) - r - w} no change, of {len(scored)} calls checked")
     else:
-        lines.append("- Scorecard so far: no call has reached its check date yet")
+        lines.append("- Scorecard so far: no call scored yet (a call is scored only once a new reading of its key number is out)")
     reply = "\n".join(lines) + "\n\n" + "\n".join(texts)
     (BASE / "theories/history").mkdir(parents=True, exist_ok=True)
     (BASE / f"theories/history/{stamp()}-refine-script.md").write_text(reply)
@@ -154,6 +161,9 @@ def main():
     mode = (globals().get("FORCED_MODE") or (sys.argv[1] if len(sys.argv) > 1 else "")).upper()
     if mode not in STAGES:
         sys.exit("usage: econ-scripted.py brainstorm|scenario|refine|morning")
+    if not e.night_ok():
+        print(f"{mode} SKIPPED: outside the 01:00-03:10 night window and not a Run Now run (clock jump or late catch-up) - nothing done.")
+        return
     e.harvest()  # save COLLECT's notes (and any model replies) first, as the model stages' pre-scripts did
     print(STAGES[mode]())
 

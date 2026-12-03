@@ -240,10 +240,13 @@ def build():
             H("p", e("⚠ " + gl), "warn"); md += [f"**⚠ {gl}**", ""]
 
     if d is not None:   # bad (e.g. travel) Wi-Fi overnight: say so plainly instead of showing a quietly thin report
+        # One calendar failing while the others load is that site, not the internet (BLS failed every night from
+        # 2026-11-28 while BEA and the Fed loaded): its own line under "Watch next" says so. The banner is for real outages.
+        cal = [str(c) for c in d.get("calendar_issues") or [] if "unreachable" in str(c)]
         trouble = (["headlines"] if not d.get("headlines") else []) + \
-                  (["release calendars"] if any("unreachable" in str(c) for c in d.get("calendar_issues") or []) else [])
+                  (["release calendars"] if len(cal) >= 2 or any("may be missing" in c for c in cal) else [])
         if trouble:
-            nw = ("Internet trouble overnight: " + " and ".join(trouble) + " could not be fetched, even after a second try, "
+            nw = ("Internet trouble overnight: " + " and ".join(trouble) + " could not be fetched, even after retrying, "
                   "so news may be missing from this report. The data tables use the latest figures that were saved.")
             H("p", e("⚠ " + nw), "warn"); md += [f"**⚠ {nw}**", ""]
 
@@ -418,7 +421,11 @@ def build():
                                                 + f"<br><span class=muted>{e(x.get('reason', ''))}</span></li>" for x in changed) + "</ul>")
             md += [f"- {x['action'].upper()}: “{x['original'][2:]}”" + (f" → {x['new'][2:]}" if x.get("new") else "")
                    + f" — _{x.get('reason', '')}_" for x in changed] + [""]
-    news_files = [f for f in news_files if not f[2].endswith("collect-notes.md")]
+    elif notes and re.search(r"^- \[(?:DATA|REPORTED|OPINION)\]", notes, re.M):
+        # the fact check didn't run or checked nothing: say so rather than let the notes pass as checked
+        nc = "Fact check: the news notes above were NOT checked tonight - read them as the model's unverified summary."
+        H("p", e(nc), "warn"); md += [f"_{nc}_", ""]
+    news_files = [f for f in news_files if "_collect-notes" not in f[2]]
     if news_files:
         H("h2", "Stories Good-Guy-Economy read and filed"); md += ["## Stories Good-Guy-Economy read and filed", ""]
         h.append("<ul>" + "".join(f"<li>{e(t)}" + (f" <span class=muted>— {e(s)}</span>" if s else "") + "</li>" for t, s, _ in news_files[:12]) + "</ul>")

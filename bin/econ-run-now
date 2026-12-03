@@ -66,6 +66,7 @@ CLEANED=0
 cleanup() {
     [ "$CLEANED" = 1 ] && return
     CLEANED=1
+    rm -f "$HOME/.cache/econ-run-now.active"
     if [ "${ECON_RUN_NOW_NIGHT:-}" = 1 ]; then
         log_message "Night re-run finished: stack and keep-awake stay up for the 03:00 publish (the 03:10 window stop ends them)."
         log_message "Cleanup done."
@@ -105,6 +106,12 @@ fi
 
 log_message "Starting Economy Report Run Now at $(date)"
 
+# The night re-run (econ-recheck) belongs inside the window: a clock jump must not start it in the evening.
+if [ "${ECON_RUN_NOW_NIGHT:-}" = 1 ] && ! econ-in-window econ-run-now-night; then
+    log_message "Night re-run refused: outside the 01:00-03:10 window."
+    exit 1
+fi
+
 # Check if in nightly mode during run window
 NOW=$(date +%H%M)
 if [ "${ECON_RUN_NOW_NIGHT:-}" != 1 ] && [ "$NOW" -ge 100 ] && [ "$NOW" -lt 310 ]; then   # the nightly window, 01:00-03:10 (econ-recheck sets ECON_RUN_NOW_NIGHT=1)
@@ -116,6 +123,9 @@ fi
 
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+# Marker for the stage scripts (econ_lib.night_ok / econ-in-window): this is a requested run, let them work.
+MARKER="$HOME/.cache/econ-run-now.active"
+touch "$MARKER"
 
 # 1. Notify user
 [ "${ECON_RUN_NOW_NIGHT:-}" = 1 ] || notify-send "Economy Report" "Economy report: starting."

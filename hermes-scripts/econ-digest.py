@@ -235,6 +235,10 @@ def wait_for_network():
 
 
 def main():
+    if not econ_lib.night_ok():
+        print("COLLECT SKIPPED: outside the 01:00-03:10 night window and not a Run Now run (clock jump or late catch-up) - nothing done.")
+        print(json.dumps({"wakeAgent": False}))  # Hermes: don't start the model
+        return
     wait_for_network()
     for d in ("corpus/raw", "corpus/entities", "data/digest"):
         (BASE / d).mkdir(parents=True, exist_ok=True)

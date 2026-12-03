@@ -23,6 +23,10 @@ def section(title, body):
 
 
 def main():
+    if not e.night_ok():
+        print(f"{MODE} SKIPPED: outside the 01:00-03:10 night window and not a Run Now run (clock jump or late catch-up) - nothing done.")
+        print('{"wakeAgent": false}')
+        return
     saved = e.harvest()
     print(f"CONTEXT for {MODE} — {e.TODAY:%A %Y-%m-%d} (this IS today's date; no need to run date)")
     if e.gap_line() and e.gap_days() > 1:

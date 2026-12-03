@@ -8,7 +8,8 @@ questions, one claim at a time, with the source text beside it, and lets the SCR
   news-note bullet  -> fetch the bullet's SOURCE page; model answers OK / WRONG / NOT IN SOURCE.
                        WRONG (or NOT IN SOURCE with the same numbers in the source) -> the bullet is replaced
                        by the closest sentence copied from the source, never by the model's own wording.
-                       NOT IN SOURCE otherwise -> the bullet is removed. No source text -> left as is, marked unchecked.
+                       NOT IN SOURCE otherwise -> the bullet is removed. No findable page -> checked against tonight's data and headlines
+                       (removed, not replaced, if wrong); still uncheckable -> kept, marked "(not checked)".
   morning sentence  -> model answers OK / WRONG against tonight's computed facts; WRONG -> removed by econ-report.
 
 Talks to the model server directly (no agent, thinking off, ~300-token prompts), so each claim costs about a
@@ -154,48 +155,102 @@ def source_url(named, items):
     return best if score >= 0.6 else ""
 
 
-def check_notes(notes, pack, log, items=()):
+POOL = "tonight's data and headlines"
+
+
+def claim_nums(text):
+    """Numbers a claim asserts, without dates and years (2026-12-01 is not the number 01)."""
+    text = re.sub(r"\b\d{4}-\d\d(?:-\d\d)?\b", " ", text)
+    return {n for n in nums(text) if not (len(n) == 4 and n.isdigit() and 1900 <= int(n) <= 2100)}
+
+
+def pool_text(d, hist, pack, items):
+    """What the notes may rest on when they don't name one page: tonight's numbers, the headlines and release
+    titles the model was given, and the reading pack. One line per item so closest() can pick from it."""
+    lines = [l for l in facts_text(d, hist).splitlines() if l.startswith("- ")]
+    for it in items:
+        desc = re.sub(r"<[^>]+>|&nbsp;", " ", it.get("desc") or "")
+        desc = " ".join(desc.split())
+        lines.append(f"{it.get('src', '')} ({it.get('date', '')}): {it.get('title', '')}."
+                     + (f" {desc}" if desc and it.get("title", "")[:40] not in desc else ""))
+    for p_ in pack:
+        lines += source_sentences(p_.get("text", ""))
+    return "\n".join(lines)
+
+
+def check_notes(notes, pack, log, items=(), d=None, hist=None):
+    """Every [DATA]/[REPORTED]/[OPINION] bullet is checked; none is skipped in silence.
+    Until 2026-12-02 a block whose SOURCE line named no findable page ("AP / Reuters", "Script Output", "Web
+    Search") was skipped without a word, so from 11-28 the notes reached the site unchecked ("0 claims").
+    Now: 1. the script number check (econ_factcheck) on each bullet - a misread number is removed;
+    2. the model against the named page, or else against tonight's data and headlines (POOL). Against the pool
+    a WRONG or NOT IN SOURCE bullet is removed, never replaced (the closest pool line may be another story).
+    A bullet that still can't be checked stays, marked "(not checked)" on the page."""
     out_lines = notes.splitlines()
-    for title, url, bullets in parse_notes(notes):
-        url = source_url(url, list(pack) + list(items)) if url else ""
-        if not url or not bullets:
+    inds = {i["id"]: i for i in (d or {}).get("indicators", [])}
+    pool = None
+    def mark(line, suffix):
+        nonlocal out_lines
+        out_lines = [l + suffix if l == line else l for l in out_lines]
+    for title, named, bullets in parse_notes(notes):
+        if not bullets:
             continue
-        text = fetch_source(url, pack)
+        url = source_url(named, list(pack) + list(items)) if named else ""
+        text = fetch_source(url, pack) if url else ""
         sents = source_sentences(text)
+        against = url
+        if not sents:
+            if pool is None:
+                pool = pool_text(d or {}, hist, pack, items)
+            text, against = pool, POOL
+            sents = [l for l in pool.splitlines() if l.strip()]
         for tag, claim in bullets:
             line = f"- [{tag}] {claim}"
-            item = {"block": title, "source": url, "original": line}
+            item = {"block": title, "source": against, "named": named, "original": line}
             log["notes"].append(item)
+            probs = F.check_sentence(claim, inds, hist) if inds else []
+            if probs:
+                item.update(action="removed", reason="number check: " + "; ".join(probs))
+                out_lines = [l for l in out_lines if l != line]
+                continue
             if time.time() - START > DEADLINE:
                 item.update(action="unchecked", reason="out of time")
+                mark(line, "  _(not checked)_")
                 continue
             if not sents:
-                item.update(action="unchecked", reason="source text could not be fetched")
+                item.update(action="unchecked", reason="no source text")
+                mark(line, "  _(not checked)_")
                 continue
-            ev = closest(claim, sents)
+            ev = closest(claim, sents, k=3 if against != POOL else 6)
             try:
                 v, fix = verdict(ask(NOTE_PROMPT.format(src="\n".join(ev), claim=claim)))
             except Exception as ex:
                 item.update(action="unchecked", reason=f"model call failed ({type(ex).__name__})")
+                mark(line, "  _(not checked)_")
                 continue
-            missing = nums(claim) - nums(text)
+            missing = claim_nums(claim) - nums(text)
             item["model"] = v
             if v == "OK" and not missing:
                 item["action"] = "kept"
                 continue
             if v == "UNCLEAR":
                 item.update(action="unchecked", reason=f"model reply not understood: {fix}")
+                mark(line, "  _(not checked)_")
+                continue
+            why = f"model said {v}" + (f" ({fix})" if fix and v == "WRONG" else "") + \
+                  (f"; numbers not in {'the source' if against != POOL else POOL}: {', '.join(sorted(missing))}" if missing else "")
+            if against == POOL:
+                item.update(action="removed", reason=why + f" (checked against {POOL}: the notes named no page)")
+                out_lines = [l for l in out_lines if l != line]
                 continue
             # WRONG, NOT IN SOURCE, or "OK" with numbers the source doesn't have: the script decides
             best = closest(claim + " " + fix, sents, k=1)[0]
-            same_facts = nums(claim) and nums(claim) <= nums(best)
-            if v == "WRONG" or same_facts or (v == "OK" and missing and nums(best) & nums(claim)):
+            same_facts = claim_nums(claim) and claim_nums(claim) <= nums(best)
+            if v == "WRONG" or same_facts or (v == "OK" and missing and nums(best) & claim_nums(claim)):
                 new = f"- [{tag}] {best}"
-                why = f"model said {v}" + (f" ({fix})" if fix else "") + (f"; numbers not in source: {', '.join(sorted(missing))}" if missing else "")
                 item.update(action="replaced", new=new, reason=why + " - replaced with the source's own sentence")
                 out_lines = [new + "  _(corrected by fact check)_" if l == line else l for l in out_lines]
             else:
-                why = f"model said {v}" + (f"; numbers not in source: {', '.join(sorted(missing))}" if missing else "")
                 item.update(action="removed", reason=why)
                 out_lines = [l for l in out_lines if l != line]
     return "\n".join(out_lines) + "\n"
@@ -225,6 +280,9 @@ def check_meaning(meaning, d, hist, log):
 
 
 def main():
+    if not e.night_ok():
+        print("FACTCHECK SKIPPED: outside the 01:00-03:10 night window and not a Run Now run (clock jump or late catch-up) - nothing done.")
+        return
     # wait for the MODEL's morning reply only when the model writes it - a script-written note has no reply to wait for
     while not e.scripted("morning") and not e.responses("good-guy-economy-morning") and time.time() - START < WAIT_FOR_MORNING:
         time.sleep(60)
@@ -243,7 +301,7 @@ def main():
     out = BASE / "reports/factcheck"
     out.mkdir(parents=True, exist_ok=True)
     if notes_f.exists():
-        (out / f"{TODAY}-notes.md").write_text(check_notes(notes_f.read_text(), d.get("pack", []), log, d.get("releases", []) + d.get("headlines", [])))
+        (out / f"{TODAY}-notes.md").write_text(check_notes(notes_f.read_text(), d.get("pack", []), log, d.get("releases", []) + d.get("headlines", []), d, hist))
     take_f = BASE / f"reports/drafts/{TODAY}-take.md"
     if take_f.exists() and not e.scripted("morning"):  # a script-written note only states computed facts
         meaning = F.morning_meaning(take_f.read_text())

@@ -6,6 +6,7 @@ attached to the wrong thing passed. These checks look at what a number is attach
   comparison   "core PCE is higher than CPI"            -> compare the two indicators' values
   binding      "oil reached $96.24 in September"         -> the number belongs to the indicator named before it,
                                                             and the period named after it must be that number's period
+  direction    "4 %, an increase from the previous 4 %"  -> "up/down from" must match the latest vs previous reading
   history      "five past episodes since 1948"           -> counts, "N of M" and "since YYYY" must match the
                                                             history pack for the condition the sentence is about
 
@@ -55,6 +56,9 @@ NUM_RE = re.compile(r"(?<![\w.])\$?(-?\d[\d,]*(?:\.\d+)?)\s*(%|percent|k\b|pt\b)
 PERIOD_RE = re.compile(r"\b(?:(" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*\.?\s+(\d{4})|Q([1-4])\s+(\d{4})|(\d{4})\s+Q([1-4]))\b", re.I)
 HIGHER = r"higher|greater|more|above|exceeds?|exceeding|outpac\w*"
 LOWER = r"lower|less|below|under"
+UP_WORDS = r"increase[sd]?|increasing|rise|rises|rose|risen|rising|climb\w*|jump\w*|gain(?:s|ed)?|up"
+DOWN_WORDS = r"decrease[sd]?|decreasing|fall|falls|fell|fallen|falling|declin\w*|drop\w*|dipp?\w*|down"
+MOVE_RE = re.compile(rf"\b(?:({UP_WORDS})|({DOWN_WORDS}))\s+(?:[\w,.%]+\s+){{0,2}}?from\b", re.I)
 COMPARE_RE = re.compile(rf"\b(?:(?:{HIGHER}|{LOWER})\s+than|above|below|exceeds?|exceeding|outpac\w*)\b", re.I)
 
 
@@ -163,6 +167,24 @@ def check_sentence(s, inds, hist):
         if other and float(n) != 0 and not re.search(r"[,;]|\b(?:and|while|but|whereas)\b", s[before[-1][1]:m.start()]):
             probs.append(f"gives {m.group(0).strip()} as {ind['label']} - that is {other[0]['label']}; "
                          f"{ind['label']} is {_f(ind['value'])}")
+    # 4. "up/down from" the previous reading must match the data's own direction (2026-12-02 note: "the Fed funds
+    #    target is 4 %, an increase from the previous target of 4 %"). Only for a sentence that gives the latest value.
+    for mv in MOVE_RE.finditer(s):
+        before = [x for x in ms if x[1] <= mv.start() and mv.start() - x[1] <= 120]
+        ind = inds.get(before[-1][2]) if before else None
+        if not ind or not ind.get("prev"):
+            continue
+        if not any(_same(_num(n.group(1)), ind["value"]) for n in NUM_RE.finditer(s) if _num(n.group(1)) is not None):
+            continue
+        dates = re.findall(r"\b\d{4}-\d\d-\d\d\b", s)
+        if dates and ind["period"] not in dates:
+            continue  # about an older reading than the one we hold the previous value for
+        v, pv = ind["value"], ind["prev"][1]
+        said = "up" if mv.group(1) else "down"
+        if abs(v - pv) < 1e-9:
+            probs.append(f"says {ind['label']} went {said} - it is unchanged at {_f(v)}")
+        elif (v > pv) != (said == "up"):
+            probs.append(f"says {ind['label']} went {said} - it went {'up' if v > pv else 'down'}, {_f(pv)} to {_f(v)}")
     # 3. history counts, "N of M" and "since YYYY" for the condition the sentence talks about
     if hist:
         conds = [c for c in hist.get("conditions", []) if c.get("now") and c["key"] in CONDITION_WORDS

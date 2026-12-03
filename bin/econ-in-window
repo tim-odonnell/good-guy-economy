@@ -1,0 +1,13 @@
+#!/bin/bash
+# econ-in-window [name] - exit 0 if a nightly economy job may run now, 1 if not (used as systemd ExecCondition=,
+# which skips the unit cleanly instead of failing it). Allowed: 00:55-03:15, during an "Economy Report - Run Now"
+# run (~/.cache/econ-run-now.active, under 3 h old), or with ECON_ANY_TIME=1. Same rule as econ_lib.night_ok().
+# Why: on 2026-12-02 a BIOS reset moved the clock to Dec 16 and back at 22:38; systemd fired every timer it
+# thought it had missed, and the evening run rewrote that day's data. Refusals go to ~/Economy-Reports/skipped.log.
+NOW=$((10#$(date +%H%M)))
+[ "${ECON_ANY_TIME:-}" = 1 ] && exit 0
+[ "$NOW" -ge 55 ] && [ "$NOW" -lt 315 ] && exit 0
+M="$HOME/.cache/econ-run-now.active"
+[ -f "$M" ] && [ $(( $(date +%s) - $(stat -c %Y "$M") )) -lt 10800 ] && exit 0
+echo "$(date '+%Y-%m-%d %H:%M') refused ${1:-a nightly job}: outside the 01:00-03:10 night window (clock jump or late catch-up)" >> "$HOME/Economy-Reports/skipped.log"
+exit 1

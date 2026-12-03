@@ -3,5 +3,6 @@ Description=Build the dated US-economy morning report (Good-Guy-Economy)
 
 [Service]
 Type=oneshot
+ExecCondition=%h/.local/bin/econ-in-window econ-report-build
 ExecStart=%h/.local/bin/econ-report
 TimeoutStartSec=15min

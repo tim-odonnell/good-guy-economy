@@ -160,7 +160,9 @@ def make_call(topic, rules, by_id):
         else:
             against_list.append(evidence_line)
 
-    key_rule = votes[0]
+    # The call is tested on a series that voted for it. votes[0] was used before 2026-12-02, which tied "Recession
+    # risk: rising" to the Sahm indicator while it sat at 0 and did not vote: "wrong if below 0" could never happen.
+    key_rule = next((v for v in votes if v[3] == want), votes[0])
     key_id = key_rule[0]
     key_value = by_id[key_id]['value']
     sign, tol = key_rule[1], key_rule[2]

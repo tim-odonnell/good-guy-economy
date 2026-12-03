@@ -8,6 +8,8 @@
   and the recession warning-light panel. Computed here, never by the model.
 """
 import json
+import os
+import time
 import re
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -33,8 +35,24 @@ def get(url, timeout=20):
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
                 return r.read().decode("utf-8", "replace")
         except Exception as e:
-            last = e
+            last = last or e  # keep the preferred client name's error: the fallback's 403 hid the real one
     raise last
+
+
+def night_ok():
+    """May a nightly stage run now? Yes inside the night window (00:55-03:15), during an "Economy Report - Run Now"
+    run (econ-run-now keeps ~/.cache/econ-run-now.active while it runs), or with ECON_ANY_TIME=1.
+    No otherwise: on 2026-12-02 a BIOS reset moved the clock to Dec 16 and back at 22:38, systemd and Hermes fired
+    every "missed" job at once, and the stages rewrote that day's digest, calls and fact check in the evening."""
+    import datetime as _dt
+    now = _dt.datetime.now()
+    if os.environ.get("ECON_ANY_TIME") == "1" or 55 <= now.hour * 100 + now.minute < 315:
+        return True
+    marker = Path.home() / ".cache/econ-run-now.active"
+    try:
+        return time.time() - marker.stat().st_mtime < 3 * 3600
+    except OSError:
+        return False
 
 
 def fred_monthly(series, tr="lin"):
@@ -103,10 +121,15 @@ def harvest():
             continue
         stamp = p.stem.replace("_", " ")[:16]
         dest = BASE / f"corpus/raw/{TODAY}_collect-notes.md"
-        head = "" if dest.exists() else (f"SOURCE: COLLECT run replies (model notes; each item names its own source)\n"
-                                         f"ACCESSED: {TODAY}\n\n")
-        with open(dest, "a") as f:
-            f.write(f"{head}## COLLECT run {stamp}\n\n{reply}\n\n")
+        # A later COLLECT run the same day (the 02:16 re-check, or Run Now) replaces the earlier one: it is re-run
+        # because the first was thin. Appending put both into the report (duplicate topics, 2026-11-28 to 12-02).
+        # The replaced run is kept beside it for the record.
+        if dest.exists():
+            with open(dest.with_name(f"{TODAY}_collect-notes-replaced.md"), "a") as f:
+                f.write(dest.read_text())
+        with open(dest, "w") as f:
+            f.write(f"SOURCE: COLLECT run replies (model notes; each item names its own source)\nACCESSED: {TODAY}\n\n"
+                    f"## COLLECT run {stamp}\n\n{reply}\n\n")
         done.add(p.name)
         saved.append(str(dest.relative_to(BASE)))
     for job, dest_name in (("good-guy-economy-brainstorm", "theories/brainstorm-latest.md"),
@@ -600,6 +623,15 @@ def _fed_calendar(horizon):
     return out
 
 
+def _err_text(err):
+    """'HTTP 403 Forbidden at bls.gov/schedule/2026/12_sched.htm' rather than just 'HTTPError'."""
+    code = getattr(err, "code", None)
+    url = (getattr(err, "url", None) or getattr(err, "filename", None) or "").split("://", 1)[-1].replace("www.", "")
+    if code:
+        return f"HTTP {code} {getattr(err, 'reason', '')}".strip() + (f" at {url}" if url else "")
+    return f"{type(err).__name__}: {str(err)[:80]}"
+
+
 def upcoming_releases(days=21):
     """([(date, name, source)], [issues]) for official releases in the next `days` days, from the agencies' own
     calendars. Each calendar is tried twice; if it still fails, the copy saved on the last good night is used and
@@ -614,24 +646,24 @@ def upcoming_releases(days=21):
     out, issues = [], []
     for src, fn in (("BLS", _bls_calendar), ("BEA", _bea_calendar), ("Fed", _fed_calendar)):
         items, err = None, None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 items = fn(TODAY + timedelta(days=60))
                 break
             except Exception as e:
                 err = e
-                if attempt == 0:
-                    time.sleep(5)
+                if attempt < 2:
+                    time.sleep((5, 60)[attempt])
         if items is not None:
             cache[src] = {"saved": TODAY.isoformat(), "items": [(d.isoformat(), n, s) for d, n, s in items]}
         else:
             saved = cache.get(src)
             if saved:
                 items = [(date.fromisoformat(d), n, s) for d, n, s in saved["items"]]
-                issues.append(f"{src} calendar unreachable tonight ({type(err).__name__}); used the copy saved {saved['saved']}")
+                issues.append(f"{src} calendar unreachable tonight ({_err_text(err)}); used the copy saved {saved['saved']}")
             else:
                 items = []
-                issues.append(f"{src} calendar unreachable tonight ({type(err).__name__}); its releases may be missing")
+                issues.append(f"{src} calendar unreachable tonight ({_err_text(err)}); its releases may be missing")
         out += [x for x in items if TODAY <= x[0] <= horizon]
     try:
         CALENDAR_CACHE.parent.mkdir(parents=True, exist_ok=True)
